@@ -14,6 +14,9 @@
 #   bash run.sh
 #
 # Hardware: 8x GPU single node (4 train FSDP2 + 4 vLLM rollout), per the baseline yaml.
+# Single-GPU (e.g. one A800/A100): the same script works; point CONFIG at the
+# single-GPU variant so rollout and training time-share one card:
+#   CONFIG=examples/grpo_alfworld_general_multi_step/alfworld_single_gpu.yaml bash run.sh
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"

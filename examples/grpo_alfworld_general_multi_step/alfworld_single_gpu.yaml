@@ -1,0 +1,88 @@
+# Single-GPU variant of the baseline multi-step GRPO config (alfworld.yaml).
+#
+# 适用：单卡 A800 / A100（>=40GB，80GB 更稳）。原版用 8 卡是为了「4 卡采样与 4 卡训练并行」，
+# 单卡下 vLLM 推理与 FSDP 训练在同一颗 GPU 上轮流进行：吞吐显著下降（同一条训练曲线
+# 预计数倍于 8 卡的 15.2 小时），但 RL 算法、batch、超参与教程完全一致，学习价值不变。
+#
+# 相对 alfworld.yaml 的改动（只动资源分配，不动算法）：
+#   cluster.gpu_per_node: 8 -> 1
+#   explorer.runner_per_model: 8 -> 1   （rollout worker 少了，采样变慢）
+#   explorer.rollout_model.engine_num: 2 -> 1
+#   explorer.rollout_model.tensor_parallel_size: 2 -> 1  （Qwen3-1.7B 单卡可放）
+#   explorer.rollout_model.gpu_memory_utilization: 0.7 -> 0.35
+#        （推理引擎只拿 ~35% 显存，给同一颗卡上的 FSDP 训练状态留空间）
+#   synchronizer.sync_interval: 2 -> 1
+#        （采样慢了，提高同步频率，避免训练端长时间等数据）
+#
+# 运行：CONFIG=examples/grpo_alfworld_general_multi_step/alfworld_single_gpu.yaml bash run.sh
+# 显存吃紧时：先尝试调低 gpu_memory_utilization（如 0.25），或开启 trainer offload。
+project: "ALFWORLD"
+name: "Step_Wise_Alfworld"
+checkpoint_root_dir: ${oc.env:TRINITY_CHECKPOINT_ROOT_DIR,./checkpoints}
+algorithm:
+  algorithm_type: multi_step_grpo
+  repeat_times: 16
+  optimizer:
+    lr: 5e-6
+model:
+  model_path: ${oc.env:TRINITY_MODEL_PATH,Qwen/Qwen2.5-7B-Instruct}
+  enable_thinking: false
+  max_response_tokens: 16384
+  max_model_len: 20480
+cluster:
+  ray_address: ${oc.env:TRINITY_RAY_ADDRESS,auto}
+  node_num: 1
+  gpu_per_node: 1
+buffer:
+  total_epochs: 20
+  batch_size: 16
+  train_batch_size: 7680 # 16 * 16 * 30
+  explorer_input:
+    taskset:
+      name: alfworld
+      storage_type: file
+      path: 'examples/grpo_alfworld/alfworld_data' # PATH TO ALFWORLD DATA
+      format:
+        prompt_key: 'game_file'
+      rollout_args:
+        temperature: 1.0
+        logprobs: 0
+      workflow_args:
+        max_env_steps: 30
+      enable_progress_bar: false
+      default_workflow_type: 'step_wise_alfworld_workflow'
+  trainer_input:
+    experience_buffer:
+      name: alfworld_buffer
+      storage_type: queue
+      replay_buffer:
+        enable: true
+explorer:
+  max_repeat_times_per_runner: 1
+  runner_per_model: 1
+  max_timeout: 3600
+  rollout_model:
+    enable_history: true
+    engine_num: 1
+    tensor_parallel_size: 1
+    enable_prefix_caching: false
+    enforce_eager: true
+    dtype: bfloat16
+    seed: 42
+    gpu_memory_utilization: 0.35
+    enable_chunked_prefill: true
+  env_vars:
+    TMPDIR: ${oc.env:TMPDIR,/tmp}
+synchronizer:
+  sync_style: explorer_driven
+  sync_method: 'nccl'
+  sync_interval: 1
+  sync_timeout: 3600
+trainer:
+  save_interval: 50
+  grad_clip: 1.0
+  use_dynamic_bsz: true
+  max_token_len_per_gpu: 20480 # Must cover one full prompt + response (model.max_model_len).
+  ulysses_sequence_parallel_size: 1
+monitor:
+  monitor_type: 'tensorboard'
